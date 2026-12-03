@@ -1,6 +1,6 @@
 ---
 name: ship-unattended
-description: Use ONLY when the operator explicitly invokes `/ship-unattended`, or when this skill's own state file asks for `resume <slug>`. Never auto-trigger from keywords. Takes a large V360 demand to one PR (base release-candidate-biweekly unless told otherwise) with nobody watching, through /vdev:v360-build in a devslot slot with its one pause removed. The change is additive only, so what works today keeps working, nothing is deprecated, nothing is migrated and the new path is opt-in for testing. The feature leaves fully covered by tests, benchmarked against today's path and, when it touches an LLM such as Assis, with its quality measured against today's. Never stops to ask, writes every call it made alone into the PR, and a session cron resumes the run from a state file after the 5-hour usage limit.
+description: Use ONLY when the operator explicitly invokes `/ship-unattended`, or when this skill's own state file asks for `resume <slug>`. Never auto-trigger from keywords. Takes a large V360 demand to one PR (base release-candidate-biweekly unless told otherwise) with nobody watching, through /vdev:v360-build in a devslot slot with its one pause removed. The change is additive only, so what works today keeps working, nothing is deprecated, nothing is migrated and the new path is opt-in for testing. The feature leaves fully covered by tests, benchmarked against today's path and, when it touches an LLM such as Assis, with its quality measured against today's. Never stops to ask, writes every call it made alone into the PR, and the session crons of /soffner:resume-after-limit resume the run from a state file after each usage reset.
 ---
 
 # ship-unattended
@@ -17,7 +17,7 @@ description: Use ONLY when the operator explicitly invokes `/ship-unattended`, o
 
 `resume <slug>` is not typed by anyone: the state file's Resume section uses it after a compaction.
 
-The operator is away for the whole run. Launch it in a session that outlives them and never prompts for permission: a background session in auto mode, started from inside the slot when one is already claimed (`cd <slot> && claude --bg ...`, never `--add-dir`, which hangs on a trust prompt). A permission prompt is the one stall this skill cannot prevent, and the cron dies with the session.
+The operator is away for the whole run. Launch it in a session that outlives them and never prompts for permission: a background session in auto mode, started from inside the slot when one is already claimed (`cd <slot> && claude --bg ...`, never `--add-dir`, which hangs on a trust prompt). A permission prompt is the one stall this skill cannot prevent, and the crons die with the session.
 
 ## The contract
 
@@ -27,7 +27,7 @@ The operator's brief, as rules. For this run they win over every step below, ove
    - What only the operator can give (a secret, an access, a product call with no sane default, an action a project rule gates) becomes a **Lacuna**: what is missing, what was not done because of it, the exact command that closes it. The run continues with everything that does not depend on it.
    - A premise the code refutes (the operator's notes included) becomes a Premissa with the `file:line` evidence, and the run follows the code.
    - An infrastructure failure in the slot gets the in-slot fixes `CLAUDE.local.md` allows (`bin/devslot rails db:migrate`, `bin/devslot db reset`, `bin/devslot repair`), once each. Still broken, or the fix would touch anything outside the slot: a Lacuna with the exact error, and the run goes on with whatever does not need it.
-   - The run stops only when no PR can come out at all: `gh` or `git` without permission, the suite does not boot in the slot after the fixes above, or `/vdev:pr` hits a merge conflict inside existing behavior. State written, cron deleted, report.
+   - The run stops only when no PR can come out at all: `gh` or `git` without permission, the suite does not boot in the slot after the fixes above, or `/vdev:pr` hits a merge conflict inside existing behavior. State written, crons deleted, report.
 2. **Additive only.** What works today keeps working exactly as it does, for every tenant, with the new code merged.
    - No existing behavior changes. When the natural design would change it, build the new path beside the old one and write the migration up as the next PR, under "Próximos passos".
    - Nothing deprecated: no `deprecated_at`, no deprecation warning, no `legacy_`/`old_` rename, no TODO to remove the old path.
@@ -40,16 +40,16 @@ The operator's brief, as rules. For this run they win over every step below, ove
 
 ## What invoking authorizes
 
-Everything `/vdev:v360-build` authorizes in full mode, and nothing it forbids. Plus: a devslot slot for this run, one recurring session cron, background subagents, local commits at the end of every phase, and the measurement harnesses, which spend real model calls (capped in Measure) and may create their own test user and data in the slot's own databases, never anywhere else. Not: merging; pushing to `develop`, `release-candidate-biweekly` or `main`; running a super-review beyond the one gate; adding a review label by hand; requesting reviewers or messaging anyone (that is `/soffner:full-delivery`); `/vdev:run-manual-tests`.
+Everything `/vdev:v360-build` authorizes in full mode, and nothing it forbids. Plus: a devslot slot for this run, the session crons `/soffner:resume-after-limit` arms, background subagents, local commits at the end of every phase, and the measurement harnesses, which spend real model calls (capped in Measure) and may create their own test user and data in the slot's own databases, never anywhere else. Not: merging; pushing to `develop`, `release-candidate-biweekly` or `main`; running a super-review beyond the one gate; adding a review label by hand; requesting reviewers or messaging anyone (that is `/soffner:full-delivery`); `/vdev:run-manual-tests`.
 
-## State, cron and resume
+## State, crons and resume
 
 The conversation is not the run's memory; the state file is. `STATE=$HOME/.claude/skill-state/ship-unattended/<slug>.md`, beside it the folder `<slug>.d/` for logs and subagent outputs, never under `$CLAUDE_JOB_DIR`, which the harness deletes. A state file that already exists for this slug means a resume, whatever the arguments said.
 
 ```markdown
 # ship-unattended <slug>
 demand: <verbatim> | base: <base> | notes: <verbatim>
-slot: <path> | branch: <branch> | PR: <#n> | gate: <return line> | cron: <id> | status: <running | done | stopped>
+slot: <path> | branch: <branch> | PR: <#n> | gate: <return line> | status: <running | done | stopped>
 step: <sub-step, e.g. "implement slice 3/5", "gate iter 2 reviewed <sha>", "measure llm run 2/3">
 in_flight: <none | ci #n | bash <name> | agents <batch> <items>> since <time>
 
@@ -65,8 +65,8 @@ in_flight: <none | ci #n | bash <name> | agents <batch> <items>> since <time>
 
 ## Resume
 On every wake, read this file and nothing else first.
-1. status done or stopped: CronDelete the cron, end the turn.
-2. CronList. The cron id above is not listed: this is a new session. Create the cron again, write its id, treat agents in in_flight as dead.
+1. status done or stopped: delete the crons (resume-after-limit's End), end the turn.
+2. Arm again with resume-after-limit (idempotent: only the missing crons are created). A `resume <slug>` invocation in a conversation with no earlier turn of this run is a new session: treat agents in in_flight as dead.
 3. in_flight set: check it with one call. ci: `gh pr checks <n>`. bash: `cat <slug>.d/<name>.exit` (no file: still running). agents: `ls <slug>.d/<batch>/`, and every item with its output there is done; an item without one is still running while its completion notification is not in the conversation and the batch is under 3 h old, else dead, and is relaunched from the batch's `brief.md`. Still running: end the turn, one line, no other tool call. Done: clear in_flight first, then act on the result. A notification for something not in in_flight is ignored.
 4. Continue from the first unchecked phase, entering it at `step` and at what the world shows (the phase's done-check), never from its top.
 5. Only if the skill's text is no longer in the conversation (after a compaction), invoke `soffner:ship-unattended` with `resume <slug>`. Never reload `/vdev:v360-build` with the demand: read only the reference of the phase being resumed.
@@ -78,12 +78,9 @@ Write the state at the end of every phase, at every `step` that takes more than 
 
 **Background work** leaves a trace a later wake can read with one call. Long Bash (a benchmark, an eval) runs as `( <cmd> ) > <slug>.d/<name>.log 2>&1; echo $? > <slug>.d/<name>.exit` with `run_in_background`. A batch of parallel subagents writes its brief to `<slug>.d/<batch>/brief.md` before launch (the prompt, with `<item>` where each one differs), and each agent writes its output to `<slug>.d/<batch>/<item>.md` as its last act (its files too, for an implementer). The lead acts on a batch only when every item has its output, never on partial input. An agent that died (the usage limit, a new session) is relaunched from `brief.md` with only the items whose output is missing: no brief rewrite, and it works in a new session too.
 
-**The cron**, created in Setup right after the state file, with `CronCreate`:
+**The crons** come from `/soffner:resume-after-limit`, invoked in Setup right after the state file with the task `ship-unattended <slug>: read <STATE, full path> and follow its Resume section`. It arms one session cron at each next usage reset, the 5-hour and the weekly one, or an hourly cron when the reset times are unknown or stale (a background session may run no status line to refresh them). On these wakes the Resume section replaces resume-after-limit's own wake steps.
 
-- `cron: "13 * * * *"`, `recurring: true`
-- `prompt: "ship-unattended wake <slug>: read <STATE, full path> and follow its Resume section."`
-
-A session cron fires only while the session is idle, so it never interrupts work. When the 5-hour limit ends a turn, the fires inside the limit fail, and the first one after the reset resumes the run, at most about 90 minutes late. Background waits wake the run on their own; a cron wake that lands on one re-sends the whole conversation, which is why the Resume section answers it with one check and one line. The job expires after 7 days. `CronDelete` it at Close and on every stop; the Resume section's first step catches any path that forgot.
+A session cron fires only while the session is idle, so it never interrupts work. When a usage limit ends a turn, the cron at its reset resumes the run. Background waits wake the run on their own; a cron wake that lands on one re-sends the whole conversation, which is why the Resume section answers it with one check and one line. Close and every stop delete the crons through resume-after-limit's End; the Resume section's first step catches any path that forgot.
 
 ## Pipeline
 
@@ -91,8 +88,8 @@ Load `/vdev:v360-build` with the Skill tool, args `<demand> base=<base>` (full m
 
 | # | Phase | Here |
 |---|---|---|
-| 0 | Setup | `gh auth status`, the state file, the cron. |
-| 1 | Slot | Replaces v360-build Phase 1 (`.claude/rules/devslot.md`: the slot is the worktree). Read `devslot.md`. Already in a slot this session owns: use it. Else, from the main worktree, `bin/devslot claim ship-<slug> <branch> <base>` (`<branch>` named by the project's branch convention) and `EnterWorktree` on the `pasta:` it prints. Then `bin/devslot rails db:migrate`. No free slot: never a worktree, never an occupied slot; `step: waiting slot`, end the turn, and every cron wake tries `claim` again. Every database, runner or setting command goes through `bin/devslot`; tests through `bin/testq`. |
+| 0 | Setup | `gh auth status`, the state file, `/soffner:resume-after-limit`. |
+| 1 | Slot | Replaces v360-build Phase 1 (`.claude/rules/devslot.md`: the slot is the worktree). Read `devslot.md`. Already in a slot this session owns: use it. Else, from the main worktree, `bin/devslot claim ship-<slug> <branch> <base>` (`<branch>` named by the project's branch convention) and `EnterWorktree` on the `pasta:` it prints. Then `bin/devslot rails db:migrate`. No free slot: never a worktree, never an occupied slot; `step: waiting slot`, make sure resume-after-limit's hourly cron exists (`17 * * * *`, recurring, its prompt), end the turn, and every wake tries `claim` again. Every database, runner or setting command goes through `bin/devslot`; tests through `bin/testq`. |
 | 2 | Shape | `/vdev:shape`, **no pause**: the run decides each Suposição, adjusts `shape.md` and writes the decision to Premissas. The run adds two sections to the shape, in pt-BR because `shape.md` is committed and read by the team: "Fora do escopo desta PR" (rule 2 applied to this demand) and "Como ligar" (the opt-in). |
 | 3 | Design and plan | v360-build Phase 3, plus [Design](#design-phase-3). |
 | 4 | Implement | v360-build Phase 4. Slices in disjoint files go to background subagents launched in one message, one per slice, with no test runs inside them; the lead runs the tests after. Local commit through `/vdev:commit`. |
@@ -102,7 +99,7 @@ Load `/vdev:v360-build` with the Skill tool, args `<demand> base=<base>` (full m
 | 8 | PR | v360-build Phase 6, plus the [PR sections](#pr-sections-phase-8). When `/vdev:pr` aborts on a merge conflict with the base: `/vdev:update-branch`, which this run invokes and so authorizes. A conflict only in append-only registration (a `SettingSchema` entry, locale YAMLs, routes, the `schema.rb` version line) keeps both sides; one inside existing behavior is rule 1's stop. |
 | 9 | Gate | `/vdev:super-review-gate #<PR> worktree=<slot>` (v360-build Phase 7). `result:` goes to phase 10. `needs input:` is not a stop: its open items go to Lacunas, the PR body is updated, and phase 10 is skipped with `CI: retido pelo super_review_ok (o gate não aprovou)`, since rcb holds the heavy checks until a super-review approves the head. Never a second gate. |
 | 10 | CI | Only after a gate that returned `result:`. Re-run only the measurement whose exercised files the gate's fixes changed (`git diff --stat <measured sha> HEAD -- <files>`), and update the PR tables. Then watch from the slots root in the background, as `CLAUDE.local.md` says, with `in_flight: ci`, and `bin/devslot checkout` while it runs. Green, or red only with the base's failures: Close. A new failure: `claim` again, fix, `bin/testq` on the failing files, `/vdev:commit`, push once. That push makes `super_review_ok` stale and holds the tests again, so do not watch again and never review again: Lacuna "cabeça mudou depois do gate: rode `/vdev:super-review-gate #<n>`", then Close. `super_review_ok` itself is never a failure to fix. |
-| 11 | Close | `CronDelete`, `status: done`, the report, and `bin/devslot checkout` last if the slot is still held. |
+| 11 | Close | resume-after-limit's End (deletes the crons), `status: done`, the report, and `bin/devslot checkout` last if the slot is still held. |
 
 ### Design (phase 3)
 
